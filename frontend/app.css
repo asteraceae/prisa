@@ -63,6 +63,7 @@ button { font: inherit; color: inherit; }
 .price-xl .cut { font-size: .26em; background: var(--red); color: #fff; padding: .18em .3em .12em; line-height: 1; font-stretch: 75%; margin-top: .25em; }
 .today .facts { max-width: 48ch; padding-bottom: 6px; }
 .today .facts p { margin: 0 0 10px; }
+.price-xl .cut.up { background: var(--ink); color: var(--bg, #fff); }
 .today .best { border-left: 4px solid var(--red); padding-left: 12px; color: var(--muted); }
 .today .best b { color: var(--ink); }
 .today .best button { background: none; border: 0; padding: 0; color: var(--ink); font-weight: 600; text-decoration: underline; text-decoration-color: var(--red); text-decoration-thickness: 2px; text-underline-offset: 3px; cursor: pointer; }

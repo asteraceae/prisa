@@ -4,8 +4,7 @@ import numpy as np
 import pandas as pd
 import pytest
 
-from prisa import forecast, pressure, pricing, saturation, simulate
-from prisa.enums import Segment
+from prisa import forecast, pilot, pressure, pricing, saturation, signals, simulate
 
 
 def test_tiers_follow_the_mockup_levels():
@@ -30,15 +29,78 @@ def test_pressure_ranked_within_month_gives_every_month_cheap_days():
     assert by_month.loc[aug, "expected_pressure"].min() < 0.2  # August still has cheap days
 
 
-def test_simulation_moves_rides_from_dear_to_cheap_days_and_keeps_weekly_totals():
-    days = pd.date_range("2027-03-01", periods=14)  # two full weeks, Monday start
-    cal = pd.DataFrame({"day": days, "discount": [0.3, 0.3, 0, 0, 0, 0, 0] * 2, "expected_pressure": 0.5})
-    vis = pd.DataFrame({"international": 1000.0, "national": 500.0, "regional": 800.0}, index=days)
-    sim = simulate.simulate(cal, vis, simulate.SCENARIOS[1])
-    weekly = sim.groupby(sim["day"].dt.to_period("W"))[["pt_rides_base", "pt_rides_sim"]].sum()
-    assert np.allclose(weekly["pt_rides_base"], weekly["pt_rides_sim"])
-    assert (sim.loc[sim["discount"] > 0, "rides_shifted"] > 0).all()
-    assert (sim.loc[sim["discount"] == 0, "rides_shifted"] < 0).all()
+def test_blended_rank_mixes_season_and_month():
+    days = pd.date_range("2027-01-01", "2027-12-31")
+    df = pd.DataFrame({"day": days, "v": 100 + 50 * (days.month == 8) + np.arange(len(days)) % 7})
+    half = pricing.city_pressure(df, pricing.Scheme("t", {"v": 1.0}, 0.5))
+    aug = half.loc[half["day"].dt.month == 8, "expected_pressure"]
+    assert 0.45 < aug.min() < 0.6 and aug.max() > 0.95  # August is dear on the whole but still has cheaper days
+
+
+def test_levels_hold_their_share_of_each_year():
+    days = pd.date_range("2026-01-01", "2027-12-31")
+    p = pd.Series(np.random.default_rng(0).random(len(days)))
+    lv = pricing.levels_by_share(p, pd.Series(days), (0.10, 0.20, 0.40, 0.15, 0.15))
+    for year in (2026, 2027):
+        share = lv[days.year == year].value_counts(normalize=True).sort_index()
+        assert np.allclose(share.to_numpy(), [0.10, 0.20, 0.40, 0.15, 0.15], atol=0.01)
+
+
+def test_daily_ridership_meets_both_published_numbers():
+    days = pd.date_range("2025-03-01", "2025-03-31")
+    working = pd.Series(days.day_of_week < 5)
+    act = pd.DataFrame({"day": days, "working": working, "activity": np.where(working, 100.0, 60.0) + np.arange(31)})
+    monthly = pd.DataFrame({"month": [pd.Timestamp("2025-03-01")], "total": [50_000_000.0], "avg_weekday": [2_000_000.0]})
+    riders = signals.daily_ridership(act, monthly)
+    assert riders.sum() == pytest.approx(50_000_000)
+    assert riders[working.to_numpy()].mean() == pytest.approx(2_000_000)
+    assert riders[~working.to_numpy()].mean() < 2_000_000
+
+
+def _fortnight(factors):
+    days = pd.date_range("2027-03-01", periods=14)
+    cal = pd.DataFrame({"day": days, "price_factor": factors, "level": [4 if f > 1 else 0 if f < 1 else 2 for f in factors]})
+    inputs = pd.DataFrame({"day": days, "visitors_outside": 300_000.0, "transit_riders": 2_000_000.0, "transit_places": 5_000_000.0})
+    return cal, inputs
+
+
+AMP = {"single": 1.0, "t_casual": 0.5}
+
+
+def test_moved_rides_cancel_out_and_go_to_cheaper_days():
+    rides, pull = np.full(14, 1000.0), np.array([1.5, 1.5] + [1.0] * 10 + [0.5, 0.5])
+    net = simulate.moved(rides, pull, rate=0.1)
+    assert net.sum() == pytest.approx(0)
+    assert (net[:2] < 0).all() and (net[-2:] > 0).all()
+
+
+def test_simulation_takes_rides_off_dear_days_and_adds_them_on_cheap_days():
+    cal, inputs = _fortnight([1.5, 1.5] + [1.0] * 10 + [0.5, 0.5])
+    sim = simulate.simulate(cal, inputs, simulate.SCENARIOS[1], AMP)
+    assert (sim.loc[sim["price_factor"] > 1, "rides_sim"] < sim.loc[sim["price_factor"] > 1, "rides_base"]).all()
+    assert (sim.loc[sim["price_factor"] < 1, "rides_sim"] > sim.loc[sim["price_factor"] < 1, "rides_base"]).all()
+    assert np.allclose(sim["riders_sim"] - sim["riders_base"], sim["rides_sim"] - sim["rides_base"])
+
+
+def test_a_flat_calendar_changes_nothing():
+    cal, inputs = _fortnight([1.0] * 14)
+    for sc in simulate.SCENARIOS:
+        s = simulate.effect_summary(simulate.simulate(cal, inputs, sc, AMP))
+        assert s["rides_change"] == pytest.approx(0) and s["revenue_delta_eur"] == pytest.approx(0)
+
+
+def test_scaling_a_calendar_to_zero_gives_the_published_price():
+    cal, _ = _fortnight([1.5, 0.5] * 7)
+    assert (simulate.scaled(cal, 0)["price_factor"] == 1).all()
+    assert simulate.scaled(cal, 1, surcharge=False)["price_factor"].max() == 1
+
+
+def test_pilot_needs_fewer_days_for_bigger_effects():
+    assert pilot.detectable_effect(0.05, 27) == pytest.approx(2.8 * 0.05 * np.sqrt(2 / 27))
+    assert pilot.days_needed(0.05, 0.08) < pilot.days_needed(0.05, 0.04)
+    cal = pd.DataFrame({"day": pd.date_range("2027-01-01", periods=60), "level": [4, 2] * 30, "price_factor": [1.5, 1.0] * 30})
+    plan = pilot.assign(cal, (4,))
+    assert len(plan) == 30 and abs((plan["arm"] == "price of the day").sum() - 15) <= 2
 
 
 def test_day_types_match_gtfs_service_days():

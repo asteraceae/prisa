@@ -142,51 +142,94 @@ for target in forecast.TARGETS:
         rows.append({'target': target, 'method': name, **ev[name]})
 pd.DataFrame(rows).round(3)"""),
         ("md", "`spearman` is the rank correlation of predicted vs actual days within each zone; `top_hit` / `bottom_hit` are the share of the actual busiest / quietest fifth of days that the forecast also puts there. Compare the model with the baseline on each target, above all on ranking."),
-        ("code", "figures.holdout(forecast.evaluate('city_visitors'), 'City visitors, Jan-Aug 2025 (not seen in training)');"),
+        ("code", "figures.holdout(forecast.evaluate('city_visitors_outside'), 'Visitors from outside Catalonia, Jan-Aug 2025 (not seen in training)');"),
+        ("code", "figures.holdout(forecast.evaluate('city_transit_riders'), 'Estimated TMB riders, Jan-Aug 2025 (not seen in training)');"),
         ("code", """runs = store.read('model_runs')
 runs[['run_id', 'target', 'train_from', 'train_to']]"""),
     ],
     "05_simulation": [
-        ("md", """# 5. What would the fares do?
+        ("md", """# 5. Does the scheme make sense?
 
-**Question:** if prices fall on quiet days, how much load moves off the busiest days, and what does it cost?
+**Questions:** what should the price follow, what have other places achieved by changing prices, and what would our calendar do?
 
-We can't observe how visitors react to a daily price, so the response is a scenario (A conservative, B central, C optimistic). Within each week, the flexible part of each segment's public-transport demand moves from days dearer than the week's average to cheaper ones; shifts are rebalanced so people move their day rather than appear or vanish. Residents' flexible share is 0 because T-usual is flat (70% of validations)."""),
-        ("code", SETUP + "\nfrom prisa import simulate"),
+## 5.1 What the price should follow
+
+A pay-per-trip fare can only steer the people who pay per trip. Residents and commuters ride on flat passes (T-usual is about 70% of validations). So the price follows two things (`prisa.signals`):
+
+* **visitors from outside Catalonia** present in the city (Telefónica tourism data);
+* **public transport load**: estimated TMB riders / places offered. TMB publishes riders per month and per average working day; each month's riders are spread over its days in proportion to that day's Telefónica trips, and places come from the timetable.
+
+The first scheme followed *all* visitors plus trips inside the city. The chart shows what that meant for each day of the week, next to the new signals."""),
+        ("code", SETUP + "\nfrom prisa import simulate, pricing, pilot"),
+        ("code", """signals = store.read('city_signals')
+daily = store.read('daily_fares')
+cal = {sid: daily[daily['calendar_id'] == pricing.calendar_ids(sid)[0]] for sid in pricing.SCHEMES}
+figures.signals_by_weekday(signals, store.read('city_day'), cal['v1'], cal['v2']);"""),
+        ("code", """s = signals.set_index(pd.to_datetime(signals['day']))[['visitors_outside', 'transit_riders', 'transit_load']]
+print('rank correlation, visitors vs load:', round(s['visitors_outside'].corr(s['transit_load'], method='spearman'), 2))
+(s / s.mean()).groupby(s.index.month).mean().round(2).T"""),
+        ("md", """## 5.2 What other places achieved
+
+Measured results elsewhere (sources in `docs/precedents.md`). Three lessons shaped the scheme: small price differences do nothing measurable; even free travel moves under a tenth of peak travel; and surcharges are what gets a scheme withdrawn, so there must be few surcharge days. Almost all evidence is about moving the *hour*; the one trial that changed prices by *day* (London) found no shift, which is why scenario A assumes nobody changes day."""),
+        ("code", """summary = store.read('simulation_summary')
+figures.precedents(pd.read_csv(store.REFERENCE / 'precedents.csv'), summary);"""),
+        ("md", """## 5.3 What our calendar would do
+
+Three things can happen to a pay-per-trip ride when its price changes (`prisa.simulate`): it isn't made or is walked (dear day) or a new ride appears (cheap day); it moves to a cheaper day within three days; on surcharge days part of the single tickets are bought as T-casual instead. Scenario values come from the literature (`docs/assumptions.md`); none has been measured for visitors."""),
         ("code", "store.read('scenarios')"),
-        ("code", """s = store.read('simulation_summary')
-s[['calendar_id', 'scenario_id', 'busiest_fifth_change', 'days_over_base_p90_before', 'days_over_base_p90',
-   'rides_shifted_per_year', 'revenue_delta_eur', 'revenue_base_eur']].round(3)"""),
-        ("code", "figures.simulation_tradeoff(s);"),
-        ("md", """**Reading it:** compare how much each design takes off the busiest fifth of days with what it costs in visitor pay-per-trip revenue; much of a discount goes to people who would have travelled that day anyway. The backtest rows apply the same rules to 2023-2025 actuals.
+        ("code", """cols = ['visitor_peak_visitor_rides', 'crunch_days_visitor_rides', 'transport_peak_all_riders', 'quiet_days_visitor_rides']
+show = summary[summary['calendar_id'].str.startswith('prisa-2027')][['scheme_id', 'scenario_id', *cols]].copy()
+show[cols] = (show[cols] * 100).round(2)
+show['revenue_M_eur'] = (summary['revenue_delta_eur'] / 1e6).round(1)
+show"""),
+        ("code", "figures.scheme_comparison(summary);"),
+        ("md", """**Reading it:** compare what each scheme takes off the busiest visitor days with what it costs. Then look at `transport_peak_all_riders`: against *all* riders on the fullest transport days the effect is much smaller, because visitors on pay-per-trip tickets are a small part of the load, and no fare on these tickets can change that.
 
-This is the main limitation to present at the defence: daily data and an unknown response make the case suggestive, not proven; a pilot with T-mobilitat validation data would settle it."""),
+## 5.4 How big should the price steps be?"""),
+        ("code", "figures.price_step_sweep(store.read('simulation_sweep'));"),
+        ("md", """Dashed lines are the same calendar with discounts only: compare what they do for the busiest days and what they cost. In this model **the dear days do the work; the cheap days buy acceptance and fill quiet days.**
+
+## 5.5 How we would find out
+
+The response is assumed, so the proposal includes the experiment that measures it (`prisa.pilot`): on a random half of the very busy days apply the day's price, on the other half keep the published price, and compare pay-per-trip validations."""),
+        ("code", """p = store.read('pilot_power')
+p[['effect', 'noise', 'detectable_in_one_year']] = (p[['effect', 'noise', 'detectable_in_one_year']] * 100).round(1)
+p.round(1)"""),
+        ("md", "`detectable_in_one_year` is the smallest change (in %) one year of the pilot could tell from chance; `years_needed` is how long it would take to detect each scenario's effect."),
     ],
     "06_calendar": [
         ("md", """# 6. The 2027 fare calendar
 
-Three designs, all with the same rules (one price per day for everyone, only ever cheaper than today's fare, discount from 0 to 30% by expected pressure, displayed in the five levels of the team's mockup):
+One price level per day for the whole city, published a year ahead (`prisa.pricing`, scheme v2):
 
-* **year** - city pressure ranked within the year: discounts follow the seasons;
-* **month** - the same pressure ranked within each month: every month has cheap and dear days;
-* **hotspots** - visitors where visitors concentrate, ranked within the month."""),
+| Level | Share of days | Single ticket | T-casual (per trip) | Passes |
+|---|---|---|---|---|
+| Muy baja | 10% | half price | -25% | same |
+| Baja | 20% | -25% | -12.5% | same |
+| Media | 40% | published price | published price | same |
+| Alta | 15% | published price | published price | same |
+| Muy alta | 15% | +50% | +25% | same |
+
+The smaller and more occasional the ticket, the more its price moves. Personal passes (T-usual, T-jove) and the airport ticket never change. A trip is charged at the level of the day it is validated."""),
         ("code", SETUP + "\nfrom prisa import pricing, fares, reference, schemas"),
         ("code", """daily = store.read('daily_fares')
-for design in pricing.DESIGNS:
-    figures.calendar_heatmap(daily[daily['calendar_id'] == pricing.calendar_ids(design)[0]], f'2027 - {design} design')"""),
+v2 = daily[daily['calendar_id'] == pricing.calendar_ids('v2')[0]]
+figures.calendar_heatmap(v2, 'PRISA fare calendar 2027');"""),
         ("code", """summary = store.read('fare_calendar_2027_monthly')
-summary[summary['calendar_id'] == 'prisa-2027-month'].round(3)"""),
-        ("md", "## Fairness checks\n\nNo product ever costs more than its published price, and resident titles (T-usual, T-jove) never cost more per trip than the T-usual reference - by construction, since flat passes don't follow the daily price. The pipeline refuses to write a calendar that breaks either rule; here they are run again explicitly."),
+summary[summary['calendar_id'] == 'prisa-2027-v2'].round(3)"""),
+        ("md", "## Would each day get the right colour?\n\nThe calendar is published a year ahead, so the test that matters is: set the 2025 levels from a forecast made with 2023-24 data only, then compare with the levels 2025 actually deserved."),
+        ("code", "pd.Series(pricing.level_agreement()).round(2)"),
+        ("md", "## Fairness checks\n\nEvery title stays inside the published range (half price to +50%), personal passes never change, and a resident on T-usual never pays more per trip than the reference. The pipeline refuses to write a calendar that breaks a rule; here they are run again."),
         ("code", """products = reference.load(schemas.FARE_PRODUCTS)
-for design in pricing.DESIGNS:
-    cal = daily[daily['calendar_id'] == pricing.calendar_ids(design)[0]]
-    prices = fares.product_prices(cal, products)
-    print(design, 'above published:', len(fares.never_above_published(prices)),
-          '| resident above reference:', len(fares.check_resident_fairness(prices, 22.80, 40, ['t_usual', 't_jove'])))"""),
-        ("code", """# the deliverable: calendar_2027.csv for the chosen design
-chosen = daily[daily['calendar_id'] == 'prisa-2027-month'][['day', 'expected_pressure', 'tier', 'discount']]
-single = products.set_index('product_id').loc['single', 'price_eur']
-chosen = chosen.assign(single_ticket_eur=(single * (1 - chosen['discount'])).round(2))
+prices = pricing.prices(v2, products, pricing.V2)
+pricing.check_rules(prices, pricing.V2)
+cheapest_trip = prices[prices['product_id'] == 't_casual']['price_today_eur'].min() / 10
+print('rules hold; T-usual beats the cheapest T-casual trip of the year from',
+      round(fares.break_even_trips(22.80, cheapest_trip), 1), 'trips a month')
+prices.groupby('product_id')['price_today_eur'].agg(['min', 'mean', 'max']).round(2)"""),
+        ("code", """# the deliverable: calendar_2027.csv
+single = prices[prices['product_id'] == 'single'].set_index('day')['price_today_eur']
+chosen = v2[['day', 'expected_pressure', 'level', 'tier', 'price_factor']].assign(single_ticket_eur=lambda d: d['day'].map(single))
 out = store.OUTPUTS / 'calendar_2027.csv'; out.parent.mkdir(parents=True, exist_ok=True)
 chosen.to_csv(out, index=False); out"""),
     ],

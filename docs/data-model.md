@@ -536,7 +536,7 @@ classDiagram
     +float64 price_eur
     #date valid_from
     +boolean requires_id
-    +boolean daily_priced
+    +float64 amplitude
     +boolean is_reference
     +string source
   }
@@ -544,9 +544,10 @@ classDiagram
     <<derived>>
     #string calendar_id
     +int year
-    +string forecast_run_id
-    +string policy
-    +float64 max_discount
+    +string scheme_id
+    +string source
+    +float64 min_factor
+    +float64 max_factor
     +date created_at
   }
   class DailyFares {
@@ -554,7 +555,8 @@ classDiagram
     #string calendar_id
     #date day
     +float64 expected_pressure
-    +float64 discount
+    +int level
+    +float64 price_factor
     +string? tier
   }
   class Scenarios {
@@ -562,10 +564,9 @@ classDiagram
     #string scenario_id
     +string name
     +float64 elasticity
-    +float64 flexible_share_international
-    +float64 flexible_share_national
-    +float64 flexible_share_regional
-    +float64 flexible_share_resident
+    +float64 shift
+    +float64 flexible
+    +float64 information
   }
   class SimulationResults {
     <<derived>>
@@ -967,6 +968,18 @@ One row per barri per day, Jan 2023 - Aug 2025.
 | `trips_out_of_city` | float64 | trips from Barcelona to other municipalities (M2) |
 | `trips_internal_visitor` | float64 | M1 trips by non-residents |
 
+### `city_signals` (derived)
+
+The two signals the fare follows. See prisa.signals.
+
+| column | type | notes |
+|---|---|---|
+| `day` (key) | datetime64[ns] |  |
+| `visitors_outside` | float64 | unique visitors from outside Catalonia in Barcelona (T2: international + national) |
+| `transit_riders` | float64 | estimated TMB metro + bus riders: published monthly riders spread by Telefónica daily trips |
+| `transit_places` | float64 | places offered that kind of day (GTFS timetable, 4 people/m2) |
+| `transit_load` | float64 | transit_riders / transit_places: mean share of places used over the day |
+
 ### `pressure_components` (derived)
 
 Long format, so new components can be added without a schema change.
@@ -1056,7 +1069,7 @@ Barri-level load index (prisa.saturation.transit_load): ranks days, not a measur
 | `price_eur` | float64 | zone 1 price |
 | `valid_from` (key) | datetime64[ns] |  |
 | `requires_id` | boolean | personal title tied to DNI/NIE |
-| `daily_priced` | boolean | each trip is charged at the discount of its boarding day; flat passes (T-usual, T-jove) are not |
+| `amplitude` | float64 | share of the day's price change this title follows: 1 = all of it (single ticket), 0 = fixed (passes) |
 | `is_reference` | boolean | the fare residents must never pay more than |
 | `source` | string |  |
 
@@ -1066,21 +1079,23 @@ Barri-level load index (prisa.saturation.transit_load): ranks days, not a measur
 |---|---|---|
 | `calendar_id` (key) | string |  |
 | `year` | Int64 |  |
-| `forecast_run_id` | string |  |
-| `policy` | string | one_price_for_all / registered_residents_capped |
-| `max_discount` | float64 |  |
+| `scheme_id` | string | the pricing rule: see prisa.pricing.SCHEMES |
+| `source` | string | forecast (a published calendar) or observed (the calendar we would have run) |
+| `min_factor` | float64 | lowest single-ticket price factor in the calendar |
+| `max_factor` | float64 | highest single-ticket price factor in the calendar |
 | `created_at` | datetime64[ns] |  |
 
 ### `daily_fares` (derived)
 
-One discount per day for everyone. Product prices = base price x (1 - discount).
+One price level per day for the whole city. Title price = published x (1 + amplitude x (price_factor - 1)).
 
 | column | type | notes |
 |---|---|---|
 | `calendar_id` (key) | string |  |
 | `day` (key) | datetime64[ns] |  |
-| `expected_pressure` | float64 | city-level forecast the discount is set from |
-| `discount` | float64 | 0-1, continuous; discretise into tiers for display only |
+| `expected_pressure` | float64 | 0-1 city pressure the price is set from |
+| `level` | Int64 | 0 (very quiet) to 4 (very busy) |
+| `price_factor` | float64 | single-ticket price / published price: below 1 on quiet days, above 1 on the busiest |
 | `tier` | string, nullable | display level: Muy baja / Baja / Media / Alta / Muy alta |
 
 ### `scenarios` (derived)
@@ -1089,11 +1104,10 @@ One discount per day for everyone. Product prices = base price x (1 - discount).
 |---|---|---|
 | `scenario_id` (key) | string |  |
 | `name` | string |  |
-| `elasticity` | float64 | trip shift per 1% price difference between days |
-| `flexible_share_international` | float64 |  |
-| `flexible_share_national` | float64 |  |
-| `flexible_share_regional` | float64 |  |
-| `flexible_share_resident` | float64 |  |
+| `elasticity` | float64 | rides made vs the price of the day (own-price elasticity) |
+| `shift` | float64 | share of flexible rides that change day per 100% price gap |
+| `flexible` | float64 | share of pay-per-trip rides that could be made another day |
+| `information` | float64 | pull of the published level itself, as a price gap per level |
 
 ### `simulation_results` (derived)
 

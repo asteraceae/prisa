@@ -1,10 +1,17 @@
+import numpy as np
 import pandas as pd
 import pytest
 
-from prisa import collect, fares, geo, pressure, reference, schemas
+from prisa import collect, fares, geo, pressure, pricing, reference, schemas
 from prisa.enums import Segment, SourceFile, TransportMode
 from prisa.ingest import telefonica
-from prisa.saturation import Assumptions, capacity_at, mode_share_from_table, saturation, stop_shares
+from prisa.saturation import (
+    Assumptions,
+    capacity_at,
+    mode_share_from_table,
+    saturation,
+    stop_shares,
+)
 
 
 def raw_rows(source, rows):
@@ -105,20 +112,31 @@ def test_saturation_ratio():
 
 
 def test_fare_calendar_and_fairness():
-    days = pd.DataFrame(
-        {"day": pd.to_datetime(["2027-01-12", "2027-08-15"]), "expected_pressure": [0.1, 0.9]}
-    )
-    cal = fares.build_calendar(days, "v0", max_discount=0.3)
-    assert cal["discount"].tolist() == pytest.approx([0.3, 0.0])
+    days = pd.DataFrame({"day": pd.date_range("2027-01-01", periods=20), "expected_pressure": np.linspace(0.02, 0.98, 20)})
+    cal = pricing.calendar(days, "x", pricing.V2)
+    assert cal["level"].value_counts().sort_index().tolist() == [2, 4, 8, 3, 3]  # the scheme's shares of 20 days
+    assert cal["price_factor"].iloc[0] == 0.5 and cal["price_factor"].iloc[-1] == 1.5
 
     products = reference.load(schemas.FARE_PRODUCTS)
-    prices = fares.product_prices(cal, products)
-    assert fares.never_above_published(prices).empty
+    prices = pricing.prices(cal, products, pricing.V2)
+    pricing.check_rules(prices, pricing.V2)  # range, personal passes untouched, residents never above T-usual
 
-    jan = prices[prices["day"] == "2027-01-12"].set_index("product_id")["price_today_eur"]
-    assert jan["single"] == pytest.approx(2.03)  # 2.90 x 0.7
-    assert jan["t_usual"] == pytest.approx(22.80)  # flat pass: no daily price
-    assert fares.check_resident_fairness(prices, 22.80, 40, ["t_usual", "t_jove"]).empty
+    quiet = prices[prices["day"] == cal["day"].iloc[0]].set_index("product_id")["price_today_eur"]
+    busy = prices[prices["day"] == cal["day"].iloc[-1]].set_index("product_id")["price_today_eur"]
+    assert quiet["single"] == pytest.approx(1.45) and busy["single"] == pytest.approx(4.35)
+    assert quiet["t_casual"] == pytest.approx(9.75) and busy["t_casual"] == pytest.approx(16.25)  # half the swing
+    assert quiet["t_usual"] == busy["t_usual"] == pytest.approx(22.80)  # personal pass: fixed
+    assert quiet["airport"] == busy["airport"] == pytest.approx(5.90)  # arrival day is not a choice
+    # T-usual beats the cheapest T-casual trip of the year from this many trips a month
+    assert fares.break_even_trips(22.80, 0.975) < 24
+
+
+def test_first_scheme_only_discounts():
+    days = pd.DataFrame({"day": pd.to_datetime(["2027-01-12", "2027-08-15"]), "expected_pressure": [0.1, 0.9]})
+    cal = pricing.calendar(days, "x", pricing.V1)
+    assert cal["price_factor"].tolist() == pytest.approx([0.7, 1.0])
+    prices = pricing.prices(cal, reference.load(schemas.FARE_PRODUCTS), pricing.V1)
+    assert fares.outside_bounds(prices, 0.7, 1.0).empty
 
 
 def test_reference_tables_validate():

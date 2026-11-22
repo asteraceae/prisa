@@ -10,10 +10,10 @@ straight from disk (browsers block fetch() on file://).
 
 calendar.js is derived from the confidential Telefónica data: never commit it.
 
-What the app shows follows the fare policy in prisa.fares: one discount per
-day for the whole city, applied to the pay-per-trip titles; passes (T-usual,
-T-jove) keep their price. Places only say how crowded each hotspot is
-expected to be; they don't change the price.
+What the app shows follows the fare policy in prisa.fares: one price level
+per day for the whole city; the single ticket follows it fully, the T-casual
+and T-dia partly, and passes (T-usual, T-jove) keep their price. Places only
+say how crowded each hotspot is expected to be; they don't change the price.
 """
 
 from __future__ import annotations
@@ -27,10 +27,11 @@ from pathlib import Path
 import numpy as np
 import pandas as pd
 
+from prisa import fares as fare_rules
 from prisa import pressure, pricing, reference, schemas, store
 
 FRONTEND_DATA = store.ROOT / "frontend" / "data"
-DESIGN = "month"  # the design the team recommends (see prisa.pricing)
+SCHEME = pricing.DEFAULT  # the pricing rule the app shows (see prisa.pricing)
 YEAR = 2027
 
 # products the app lists, in order: (product_id, name, what it is)
@@ -74,7 +75,7 @@ def products_payload(products: pd.DataFrame) -> list[dict]:
         out.append({
             "id": pid, "name": name, "what": what,
             "price": round(float(r["price_eur"]) / (float(trips) if per_trip else 1), 2),
-            "per_trip": per_trip, "daily": bool(r["daily_priced"]),
+            "per_trip": per_trip, "amp": float(r["amplitude"]), "daily": bool(float(r["amplitude"]) > 0),
         })  # fmt: skip
     return out
 
@@ -94,8 +95,8 @@ def days_payload(fares: pd.DataFrame, calendar: pd.DataFrame, events: pd.DataFra
         out.append({
             "d": r.day.strftime("%Y-%m-%d"),
             "p": round(float(r.expected_pressure), 3),
-            "disc": round(float(r.discount), 3),
-            "lvl": int(level([r.expected_pressure])[0]),
+            "f": round(float(r.price_factor), 3),
+            "lvl": int(r.level),
             "hol": None if hol is None or pd.isna(hol) else str(hol),
             "school": bool(c["school_holiday"]) if c is not None else False,
             "ev": ev.get(r.day, []),
@@ -117,9 +118,9 @@ def payload(fares, products, calendar, events, places: dict[str, list[int]], ill
     labels = {pid: name for pid, name, _ in PLACES}
     return {
         "meta": {
-            "year": YEAR, "design": DESIGN, "illustrative": illustrative,
+            "year": YEAR, "scheme": SCHEME.scheme_id, "illustrative": illustrative,
             "generated": pd.Timestamp.now().strftime("%Y-%m-%d"),
-            "max_discount": pricing.MAX_DISCOUNT, "levels": list(pressure.TIERS),
+            "factors": list(SCHEME.level_factors), "round_to": fare_rules.ROUND_TO_EUR, "levels": list(pressure.TIERS),
         },
         "products": products_payload(products),
         "days": days_payload(fares, calendar, events),
@@ -135,7 +136,7 @@ def write_js(data: dict, path: Path) -> Path:
 
 
 def build_real() -> Path:
-    fid, _ = pricing.calendar_ids(DESIGN)
+    fid, _ = pricing.calendar_ids(SCHEME)
     fares = store.read("daily_fares")
     fares = fares[fares["calendar_id"] == fid]
     days = pd.DatetimeIndex(pd.to_datetime(fares["day"]).sort_values())
@@ -153,15 +154,13 @@ def build_real() -> Path:
 
 def sample_inputs(seed: int = 7) -> tuple[pd.DataFrame, pd.DataFrame, pd.DataFrame, dict[str, list[int]]]:
     """A made-up year with a plausible shape (quiet winter, busy summer, busier weekends): no real data in it."""
-    from prisa import fares as fares_mod
-
     rng = np.random.default_rng(seed)
     days = pd.date_range(f"{YEAR}-01-01", f"{YEAR}-12-31")
     season = 0.5 - 0.3 * np.cos((days.day_of_year - 20) / 365 * 2 * np.pi)
     week = np.array([-0.04, -0.06, -0.03, 0.0, 0.08, 0.1, 0.04])[days.day_of_week]
     raw = pd.DataFrame({"day": days, "v": season + week + rng.normal(0, 0.07, len(days))})
-    exp = pricing.pressure_from_series(raw, ["v"], within="month")
-    fares = fares_mod.build_calendar(exp, f"sample-{YEAR}-{DESIGN}", pricing.MAX_DISCOUNT)
+    scheme = pricing.Scheme("sample", {"v": 1.0}, SCHEME.seasonal_weight, SCHEME.level_shares, SCHEME.level_factors)
+    fares = pricing.calendar(pricing.city_pressure(raw, scheme), f"sample-{YEAR}", scheme)
     calendar = pd.DataFrame({"day": days, "public_holiday": False, "holiday_name": pd.NA, "school_holiday": False})
     for d, name in [("01-01", "Any Nou"), ("01-06", "Reis"), ("05-01", "Festa del Treball"), ("06-24", "Sant Joan"),
                     ("09-11", "Diada"), ("09-24", "La Mercè"), ("12-25", "Nadal"), ("12-26", "Sant Esteve")]:  # fmt: skip

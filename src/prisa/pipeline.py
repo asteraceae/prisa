@@ -4,9 +4,10 @@
     uv run python -m prisa.pipeline --ingest        # also rebuild from the raw Telefónica delivery
     uv run python -m prisa.pipeline --external      # also re-run the external dataset builders
 
-Steps: features (barri_day, city_day) -> saturation (transit_load) ->
+Steps: features (barri_day, city_day) -> saturation (transit_load) -> signals
+(visitors and public transport load, the two things the fare follows) ->
 pressure (components, index) -> forecast (2027) -> pricing (calendars) ->
-simulate (scenarios) -> figures -> export (the web app's
+simulate (scenarios) -> pilot (how to measure it) -> figures -> export (the web app's
 data, frontend/data/calendar.js). Each step reads the previous step's tables
 from data/processed/, so any step can also be run alone with
 `uv run python -m prisa.<step>`.
@@ -21,7 +22,7 @@ import time
 from pathlib import Path
 
 EXTERNAL = ("geography", "calendar", "transit", "ridership", "mitma")
-STEPS = ("features", "saturation", "pressure", "forecast", "pricing", "simulate", "figures", "export")
+STEPS = ("features", "saturation", "signals", "pressure", "forecast", "pricing", "simulate", "pilot", "figures", "export")
 
 
 def _run(module: str, argv: list[str] | None = None) -> None:

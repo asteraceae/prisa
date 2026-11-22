@@ -40,7 +40,15 @@ function prepare(data) {
   });
 }
 
-const price = (product, d) => (product.daily ? Math.round(product.price * (1 - d.disc) * 100) / 100 : product.price);
+// A title follows `amp` of the day's change in the single ticket; prices are rounded to 5 cents (per-trip ones to 1).
+const factor = (product, d) => 1 + product.amp * (d.f - 1);
+const price = (product, d) => {
+  if (!product.daily) return product.price;
+  const step = product.per_trip ? 0.01 : DATA.meta.round_to;
+  return Math.round(Math.round((product.price * factor(product, d)) / step) * step * 100) / 100;
+};
+const change = (d) => Math.round((d.f - 1) * 100);  // single ticket vs the published price, %
+const signed = (x) => (x > 0 ? "+" : "−") + Math.abs(x) + "%";
 const single = () => DATA.products.find((p) => p.id === "single");
 const monthDays = (m) => DAYS.filter((d) => d.month === m);
 
@@ -62,18 +70,21 @@ function renderToday() {
   const s = single();
   const pr = price(s, d);
   const week = DAYS.slice(d.i + 1, d.i + 8);
-  const best = week.filter((x) => x.disc > 0).sort((a, b) => b.disc - a.disc || a.p - b.p)[0];
+  const best = week.filter((x) => x.f < d.f).sort((a, b) => a.f - b.f || a.p - b.p)[0];
+  const c = change(d);
   const when = state.realToday ? `Hoy, <b>${longDate(d)}</b>` : `Vista previa para el <b>${longDate(d)} de ${DATA.meta.year}</b>`;
   $("today").innerHTML = `
     <div class="when">${when}</div>
-    <div class="price-xl"><span class="sr-only">Billete sencillo: </span>${short(pr)}<span aria-hidden="true">€</span>${d.disc > 0 ? `<span class="cut">−${pct(d.disc)}%</span>` : ""}</div>
+    <div class="price-xl"><span class="sr-only">Billete sencillo: </span>${short(pr)}<span aria-hidden="true">€</span>${c ? `<span class="cut ${c > 0 ? "up" : ""}">${signed(c)}</span>` : ""}</div>
     <div class="facts">
-      <p>Billete sencillo. ${d.disc > 0
-        ? `La tarifa normal es ${eur(s.price)}: se espera congestión ${CONGESTION[d.lvl]}, así que viajar sale un ${pct(d.disc)} % más barato.`
+      <p>Billete sencillo. ${c < 0
+        ? `La tarifa normal es ${eur(s.price)}: se espera congestión ${CONGESTION[d.lvl]}, así que viajar sale un ${-c} % más barato.`
+        : c > 0
+        ? `La tarifa normal es ${eur(s.price)}: se espera congestión ${CONGESTION[d.lvl]}, uno de los días más llenos del año, y el billete sube un ${c} %. Los abonos no cambian.`
         : `Se espera congestión ${CONGESTION[d.lvl]}: se paga la tarifa normal, ${eur(s.price)}.`}</p>
       <p class="best">${best
         ? `Si puedes elegir otro día esta semana: <button data-i="${best.i}">${longDate(best)}, ${eur(price(s, best))}</button>.`
-        : "Esta semana no hay días más baratos."}</p>
+        : "Esta semana no hay días más baratos que hoy."}</p>
     </div>`;
 }
 
@@ -81,12 +92,12 @@ function renderToday() {
 function face(d) {
   const s = single();
   return `<span class="face l${d.lvl}"><span class="n">${d.day}${d.hol ? "<small>festivo</small>" : ""}${d.ev.length ? '<span class="ev" aria-hidden="true"></span>' : ""}</span>`
-    + `<span class="pc">${d.disc > 0 ? "−" + pct(d.disc) + "%" : ""}</span><span class="pr">${short(price(s, d))} €</span></span>`;
+    + `<span class="pc">${change(d) ? signed(change(d)) : ""}</span><span class="pr">${short(price(s, d))} €</span></span>`;
 }
 
 function cellLabel(d) {
   const s = single();
-  return `${longDate(d)}: ${eur(price(s, d))}${d.disc > 0 ? `, ${pct(d.disc)} % más barato` : ", tarifa normal"}, congestión ${CONGESTION[d.lvl]}${d.hol ? ", festivo" : ""}${d.ev.length ? ", " + d.ev.join(", ") : ""}`;
+  return `${longDate(d)}: ${eur(price(s, d))}${change(d) < 0 ? `, ${-change(d)} % más barato` : change(d) > 0 ? `, ${change(d)} % más caro` : ", tarifa normal"}, congestión ${CONGESTION[d.lvl]}${d.hol ? ", festivo" : ""}${d.ev.length ? ", " + d.ev.join(", ") : ""}`;
 }
 
 function renderMonth(build = false) {
@@ -110,16 +121,16 @@ function renderMonth(build = false) {
   $("grid").innerHTML = html;
   $("grid").classList.toggle("build", build);
   $("scale").innerHTML = [0, 1, 2, 3, 4].map((l) => {
-    const disc = DAYS.filter((d) => d.lvl === l).map((d) => d.disc);
-    const lo = Math.round(Math.min(...disc, 1) * 100), hi = Math.round(Math.max(...disc, 0) * 100);
-    const txt = hi === 0 ? "precio normal" : lo === hi ? `−${hi} %` : lo === 0 ? `hasta −${hi} %` : `−${lo} a −${hi} %`;
+    const c = Math.round((DATA.meta.factors[l] - 1) * 100);
+    const txt = c === 0 ? "precio normal" : `${signed(c).replace("%", " %")}`;
     return `<div><i class="l${l}"></i><span><b>${cap(CONGESTION[l])}</b> ${txt}</span></div>`;
   }).join("");
   renderDetail();
 }
 
 function why(d) {
-  const out = [`Comparado con el resto de ${MONTHS[d.month]}, se espera congestión ${CONGESTION[d.lvl]}.`];
+  const out = [`Por los visitantes previstos y lo lleno que irá el transporte, se espera congestión ${CONGESTION[d.lvl]}.`];
+  if (d.lvl === 4) out.push("Es uno de los días más llenos del año: los billetes sueltos suben para que quien pueda elija otro día o vaya a pie.");
   out.push(d.wd >= 5 ? "Fin de semana." : "Día laborable.");
   if (d.hol) out.push(`Festivo: ${d.hol}.`);
   if (d.school) out.push("Vacaciones escolares.");
@@ -132,11 +143,11 @@ function renderDetail() {
   const usual = DATA.products.find((p) => p.id === "t_usual");
   $("detail").innerHTML = `
     <h3>${cap(longDate(d))}</h3>
-    <div class="chip"><i class="l${d.lvl}"></i>Congestión ${CONGESTION[d.lvl]}${d.disc > 0 ? `: ${pct(d.disc)} % más barato` : ": tarifa normal"}</div>
+    <div class="chip"><i class="l${d.lvl}"></i>Congestión ${CONGESTION[d.lvl]}${change(d) < 0 ? `: ${-change(d)} % más barato` : change(d) > 0 ? `: ${change(d)} % más caro` : ": tarifa normal"}</div>
     <h4>Precio por título</h4>
     <ul class="titles">${DATA.products.map((p) => {
       const v = price(p, d);
-      const ref = p.daily && d.disc > 0 ? `<s>${eur(p.price)}</s>` : "";
+      const ref = p.daily && v !== p.price ? `<s>${eur(p.price)}</s>` : "";
       const note = p.daily ? "" : "<small>mismo precio</small>";
       return `<li><span class="nm">${p.name}</span><span class="v">${ref}${eur(v)}${note}</span><span class="who">${p.what}</span></li>`;
     }).join("")}</ul>
@@ -153,12 +164,11 @@ function renderDetail() {
 /* ---------- year ---------- */
 function renderYear() {
   const s = single();
-  const disc = DAYS.filter((d) => d.disc > 0);
-  const mean = DAYS.reduce((a, d) => a + d.disc, 0) / DAYS.length;
+  const cheap = DAYS.filter((d) => d.f < 1), dear = DAYS.filter((d) => d.f > 1);
   const meanSingle = DAYS.reduce((a, d) => a + price(s, d), 0) / DAYS.length;
   const months = MONTHS.map((name, m) => {
     const list = monthDays(m);
-    const n = list.filter((d) => d.disc > 0).length;
+    const n = list.filter((d) => d.f < 1).length;
     let cells = "";
     for (let k = 0; k < list[0].wd; k++) cells += `<span class="cell plot"><span class="face"></span></span>`;
     cells += list.map((d) => `<span class="cell"><span class="face l${d.lvl}"></span></span>`).join("");
@@ -168,8 +178,8 @@ function renderYear() {
   $("v-year").innerHTML = `
     <div class="cal-head"><h2>${DATA.meta.year}</h2></div>
     <div class="year-stats">
-      <div><b>${disc.length}</b>días más baratos</div>
-      <div><b>${pct(mean)} %</b>de descuento medio</div>
+      <div><b>${cheap.length}</b>días más baratos</div>
+      <div><b>${dear.length}</b>días más caros</div>
       <div><b>${eur(meanSingle)}</b>billete sencillo de media</div>
     </div>
     <div class="months">${months}</div>`;
@@ -250,6 +260,9 @@ function init(data) {
     if (e.key === "End") { e.preventDefault(); select(monthDays(state.month).at(-1).i, true); }
   });
 }
+
+// Installed as an app (needs http/https): keep the calendar available offline.
+if ("serviceWorker" in navigator && location.protocol.startsWith("http")) navigator.serviceWorker.register("sw.js").catch(() => {});
 
 loadData().then(init).catch(() => {
   $("today").innerHTML = '<p>No hay calendario que mostrar. Genera los datos con <code>uv run python -m prisa.export --sample</code>.</p>';

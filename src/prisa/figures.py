@@ -8,7 +8,6 @@ notebooks call the same code and show the same pictures.
 
 from __future__ import annotations
 
-import json
 import sys
 
 import matplotlib
@@ -17,7 +16,7 @@ import numpy as np
 import pandas as pd
 from shapely import wkt
 
-from prisa import forecast, geo, pressure, pricing, store
+from prisa import fares, forecast, geo, pricing, store
 
 FIG_DIR = store.OUTPUTS / "figures"
 SEGMENT_COLOURS = {"international": "#1f5c7a", "national": "#7fa7bf", "regional": "#c79a1e"}
@@ -88,16 +87,16 @@ def barri_map(values: pd.Series, geometry: pd.DataFrame, title: str, cmap: str =
     return fig
 
 
-def calendar_heatmap(daily_fares: pd.DataFrame, title: str) -> plt.Figure:
-    """One row per month, one cell per day, coloured by level, labelled with the discount."""
+def calendar_heatmap(daily_fares: pd.DataFrame, title: str, single_eur: float = 2.90) -> plt.Figure:
+    """One row per month, one cell per day, coloured by level, labelled with the single-ticket price when it changes."""
     d = daily_fares.assign(day=pd.to_datetime(daily_fares["day"]))
     tiers = list(TIER_COLOURS)
     fig, ax = plt.subplots(figsize=(11, 4.2))
     for r in d.itertuples():
         m, dom = r.day.month, r.day.day
         ax.add_patch(plt.Rectangle((dom - 0.5, 12.5 - m), 1, 1, color=TIER_COLOURS[r.tier], ec="white", lw=0.6))
-        if r.discount > 0.005:
-            ax.text(dom, 13 - m, f"{r.discount:.0%}", ha="center", va="center", fontsize=5.5,
+        if abs(r.price_factor - 1) > 0.005:
+            ax.text(dom, 13 - m, f"{fares.round_price(single_eur * r.price_factor):.2f}", ha="center", va="center", fontsize=5,
                     color="white" if r.tier in ("Alta", "Muy alta") else "#3d1d08")  # fmt: skip
         if r.day.day_of_week >= 5:
             ax.plot([dom - 0.45, dom + 0.45], [12.55 - m, 12.55 - m], color="#14213d", lw=0.6)
@@ -109,29 +108,115 @@ def calendar_heatmap(daily_fares: pd.DataFrame, title: str) -> plt.Figure:
     ax.grid(False)
     handles = [plt.Rectangle((0, 0), 1, 1, color=TIER_COLOURS[t]) for t in tiers]
     ax.legend(handles, [f"{t}" for t in tiers], ncols=5, loc="upper center", bbox_to_anchor=(0.5, -0.06), frameon=False)
-    ax.set_title(title + "  (cell text = discount; underline = weekend)")
+    ax.set_title(title + "  (cell text = single ticket, EUR, when it differs from 2.90; underline = weekend)")
     return fig
 
 
-def simulation_tradeoff(summary: pd.DataFrame) -> plt.Figure:
-    """Effect on the busiest days against revenue cost, per calendar design and scenario."""
-    s = summary[summary["calendar_id"].str.startswith("prisa-2027")].copy()
-    s["design"] = s["calendar_id"].str.replace("prisa-2027-", "")
-    fig, ax = plt.subplots(figsize=(6.5, 4))
-    markers = {"A": "o", "B": "s", "C": "^"}
-    colours = {"year": "#7fa7bf", "month": "#1f5c7a", "hotspots": "#c79a1e"}
+SCHEME_COLOURS = {"v1": "#c79a1e", "v2": "#1f5c7a"}
+SCHEME_NAMES = {"v1": "first scheme (discounts only)", "v2": "new scheme (four prices)"}
+DAY_NAMES = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"]
+
+
+def signals_by_weekday(signals: pd.DataFrame, city_day: pd.DataFrame, v1: pd.DataFrame, v2: pd.DataFrame) -> plt.Figure:
+    """Why the first scheme pointed the wrong way: each signal and each scheme's price by day of the week."""
+    s = signals.assign(day=pd.to_datetime(signals["day"])).set_index("day")
+    c = city_day.assign(day=pd.to_datetime(city_day["day"])).set_index("day")
+    old = (c["visitors"] / c["visitors"].mean() + c["trips_internal"] / c["trips_internal"].mean()) / 2
+    series = {"visitors from outside Catalonia": (s["visitors_outside"], "#1f5c7a"),
+              "public transport load (riders / places)": (s["transit_load"], "#9e3a1a"),
+              "all visitors + trips (what the first scheme followed)": (old, "#c79a1e")}  # fmt: skip
+    fig, axes = plt.subplots(1, 2, figsize=(10, 3.4))
+    for label, (v, colour) in series.items():
+        v = v.astype(float)
+        rel = (v / v.mean()).groupby(v.index.day_of_week).mean() * 100
+        axes[0].plot(range(7), rel, color=colour, lw=2, marker="o", ms=4, label=label)
+    axes[0].axhline(100, color="grey", lw=0.6)
+    axes[0].set_xticks(range(7), DAY_NAMES)
+    axes[0].set_ylabel("index (average day = 100)")
+    axes[0].set_title("How busy each day of the week is, 2023-2025")
+    axes[0].legend(frameon=False, fontsize=7, loc="lower left")
+    w = 0.38
+    for i, (sid, cal) in enumerate((("v1", v1), ("v2", v2))):
+        f = cal.assign(day=pd.to_datetime(cal["day"]))
+        mean = f.groupby(f["day"].dt.day_of_week)["price_factor"].mean() * 2.90
+        axes[1].bar(np.arange(7) + (i - 0.5) * w, mean, w * 0.92, color=SCHEME_COLOURS[sid], label=SCHEME_NAMES[sid])
+    axes[1].axhline(2.90, color="grey", lw=0.6)
+    axes[1].set_xticks(range(7), DAY_NAMES)
+    axes[1].set_ylim(2.0, 3.5)
+    axes[1].set_ylabel("mean single ticket, EUR")
+    axes[1].set_title("Mean 2027 price by day of the week")
+    axes[1].legend(frameon=False, fontsize=7, loc="upper left")
+    fig.tight_layout()
+    return fig
+
+
+def scheme_comparison(summary: pd.DataFrame) -> plt.Figure:
+    """The two schemes side by side: rides taken off visitor-peak days, and revenue, per scenario."""
+    s = summary[summary["calendar_id"].str.startswith("prisa-2027")]
+    scen = list(dict.fromkeys(s["scenario_id"]))
+    fig, axes = plt.subplots(1, 2, figsize=(10, 3.4))
+    w = 0.38
+    panels = (("visitor_peak_visitor_rides", 100, "change in visitor rides, %", "Busiest fifth of days for visitors"),
+              ("revenue_delta_eur", 1e-6, "EUR million per year", "Pay-per-trip revenue"))  # fmt: skip
+    for ax, (col, k, ylabel, title) in zip(axes, panels):
+        for i, sid in enumerate(("v1", "v2")):
+            g = s[s["scheme_id"] == sid].set_index("scenario_id").reindex(scen)
+            x = np.arange(len(scen)) + (i - 0.5) * w
+            bars = ax.bar(x, g[col] * k, w * 0.92, color=SCHEME_COLOURS[sid], label=SCHEME_NAMES[sid])
+            ax.bar_label(bars, fmt="%.1f", fontsize=7, padding=2)
+        ax.axhline(0, color="grey", lw=0.6)
+        ax.set_xticks(range(len(scen)), [f"scenario {x}" for x in scen])
+        ax.set_ylabel(ylabel)
+        ax.set_title(title)
+        ax.margins(y=0.15)
+    axes[0].legend(frameon=False, fontsize=7)
+    fig.tight_layout()
+    return fig
+
+
+def price_step_sweep(sweep: pd.DataFrame) -> plt.Figure:
+    """Bigger and smaller price steps: effect on visitor-peak days and cost, with and without surcharge days."""
+    fig, axes = plt.subplots(1, 2, figsize=(10, 3.4), sharex=True)
+    colours = {"A": "#7fa7bf", "B": "#1f5c7a", "C": "#14213d"}
+    for sc, colour in colours.items():
+        for surcharge, ls in ((True, "-"), (False, "--")):
+            g = sweep[(sweep["scenario_id"] == sc) & (sweep["surcharge"] == surcharge)].sort_values("scale")
+            label = f"scenario {sc}" + ("" if surcharge else ", discounts only")
+            kw = {"color": colour, "ls": ls, "lw": 2 if surcharge else 1.2, "label": label}
+            axes[0].plot(g["scale"] * 50, g["visitor_peak_visitor_rides"] * 100, **kw)
+            axes[1].plot(g["scale"] * 50, g["revenue_delta_eur"] / 1e6, **kw)
+    for ax in axes:
+        ax.axvline(50, color="grey", lw=0.6)
+        ax.axhline(0, color="grey", lw=0.6)
+        ax.set_xlabel("largest price step on the single ticket, +/- %  (proposal: 50)")
+    axes[0].set_ylabel("visitor rides on visitor-peak days, %")
+    axes[0].set_title("Effect on the busiest fifth of days")
+    axes[1].set_ylabel("EUR million per year")
+    axes[1].set_title("Pay-per-trip revenue")
+    axes[1].legend(frameon=False, fontsize=7)
+    fig.tight_layout()
+    return fig
+
+
+def precedents(precedents: pd.DataFrame, summary: pd.DataFrame) -> plt.Figure:
+    """Measured shifts elsewhere next to what the simulation assumes for PRISA."""
+    p = precedents.sort_values("shift_pct")
+    labels = [f"{r.place} {r.year}: {r.price_change} ({r.unit})" for r in p.itertuples()]
+    values = p["shift_pct"].tolist()
+    colours = ["#9e9e9e"] * len(p)
+    s = summary[(summary["calendar_id"] == "prisa-2027-v2") & summary["scenario_id"].isin(["A", "B", "C"])]
     for r in s.itertuples():
-        ax.scatter(-r.revenue_delta_eur / 1e6, -100 * r.busiest_fifth_change, marker=markers[r.scenario_id],
-                   color=colours[r.design], s=55, zorder=3)  # fmt: skip
-    for design, colour in colours.items():
-        g = s[s["design"] == design].sort_values("scenario_id")
-        ax.plot(-g["revenue_delta_eur"] / 1e6, -100 * g["busiest_fifth_change"], color=colour, lw=1, label=design)
-    for sc, m in markers.items():
-        ax.scatter([], [], marker=m, color="grey", label=f"scenario {sc}")
-    ax.set_xlabel("revenue given up per year (EUR million, visitor pay-per-trip rides)")
-    ax.set_ylabel("busiest fifth of days: rides removed (%)")
-    ax.set_title("What each calendar design buys, 2027")
-    ax.legend(frameon=False, fontsize=8)
+        labels.append(f"PRISA scenario {r.scenario_id}: half price to +50% (day, simulated)")
+        values.append(-100 * r.visitor_peak_visitor_rides)
+        colours.append(SCHEME_COLOURS["v2"])
+    fig, ax = plt.subplots(figsize=(9, 3.8))
+    bars = ax.barh(range(len(values)), values, color=colours, height=0.7)
+    ax.bar_label(bars, fmt="%.1f%%", fontsize=7, padding=3)
+    ax.set_yticks(range(len(values)), labels, fontsize=7)
+    ax.set_xlabel("share of the targeted peak travel that moved or disappeared, %")
+    ax.set_title("Peak travel moved by a price change: measured elsewhere (grey), assumed here (blue)")
+    ax.grid(axis="y", visible=False)
+    fig.tight_layout()
     return fig
 
 
@@ -162,11 +247,16 @@ def build() -> list[str]:
                    label="ratio (1 = no change)", center=1.0), "04_map_summer_winter")  # fmt: skip
 
     fares_ = store.read("daily_fares")
-    for design in pricing.DESIGNS:
-        cid = pricing.calendar_ids(design)[0]
-        save(calendar_heatmap(fares_[fares_["calendar_id"] == cid], f"PRISA fare calendar 2027 - '{design}' design"),
-             f"05_calendar_2027_{design}")  # fmt: skip
-    save(simulation_tradeoff(store.read("simulation_summary")), "06_simulation_tradeoff")
+    cal = {sid: fares_[fares_["calendar_id"] == pricing.calendar_ids(sid)[0]] for sid in pricing.SCHEMES}
+    for old in FIG_DIR.glob("0[5-9]_*.png"):
+        old.unlink()
+    save(signals_by_weekday(store.read("city_signals"), city, cal["v1"], cal["v2"]), "05_signals_and_price_by_weekday")
+    save(calendar_heatmap(cal["v2"], "PRISA fare calendar 2027"), "06_calendar_2027")
+    save(calendar_heatmap(cal["v1"], "First scheme, 2027 (for comparison)"), "06_calendar_2027_first_scheme")
+    summary = store.read("simulation_summary")
+    save(scheme_comparison(summary), "07_schemes_compared")
+    save(price_step_sweep(store.read("simulation_sweep")), "08_price_step_sweep")
+    save(precedents(pd.read_csv(store.REFERENCE / "precedents.csv"), summary), "09_precedents")
     return sorted(p.name for p in FIG_DIR.glob("*.png"))
 
 

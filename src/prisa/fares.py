@@ -1,93 +1,85 @@
-"""Daily fare calendar and the resident fairness check.
+"""From a day's price level to the price of every title, and the fairness checks.
 
-Policy (team decisions, 23-24 Oct 2026):
-  * one discount per day, applied to every product and every traveller;
-  * the discount is set by when you board, not when you bought the ticket:
-    a T-casual trip is charged at the price of the day (later, the hour) it
-    is validated, like a time-of-boarding fare, not a distance fare.
-    T-mobilitat validates every trip, so this is technically possible, and
-    it stops people stocking up on cheap days to ride on peak days;
-  * the fare only ever goes down from the published price, never up;
-  * residents must never pay more than the reference fare (T-usual).
+Policy (scheme "prisa-v2", November 2026):
+  * one price level per day for the whole city, published a year ahead;
+  * the level sets a factor for the single ticket: below 1 on quiet days,
+    above 1 on the busiest days, 1 on normal days;
+  * each title follows that change by its own `amplitude` (fare_products):
+    the single ticket follows all of it, the T-casual and the T-dia part of
+    it, and passes tied to a person (T-usual, T-jove) none of it. The smaller
+    and more occasional the ticket, the more its price moves;
+  * a trip is charged at the level of the day it is validated, not the day
+    the ticket was bought (T-mobilitat validates every trip), so nobody can
+    stock up on cheap days to ride on busy ones;
+  * the airport ticket stays fixed: the day you land is not a choice;
+  * residents are protected by the reference fare: T-usual never changes, and
+    anyone who rides often enough pays less per trip with it than with any
+    pay-per-trip title on any day (`check_resident_fairness`).
 
-Alternative policy kept for comparison: "registered_residents_capped", where a
-title tied to a DNI/NIE (T-mobilitat registration) shields residents and
-Spanish citizens from any day's price and only unregistered travellers see
-the daily price.
+The first scheme (discounts only, same for every title) is kept in
+prisa.pricing as "v1" for comparison.
 """
 
 from __future__ import annotations
 
+import numpy as np
 import pandas as pd
 
-from prisa import schemas
-from prisa.pressure import tier
-
-POLICIES = ("one_price_for_all", "registered_residents_capped")
+ROUND_TO_EUR = 0.05  # prices people can read off a calendar
 
 
-def discount_curve(expected_pressure: pd.Series, max_discount: float, quiet: float = 0.2, busy: float = 0.6) -> pd.Series:
-    """Map expected pressure (0-1) to a continuous discount (0-max_discount).
-
-    Pressure at or below `quiet` gets the full discount, at or above `busy`
-    gets none, linear in between. Tiers for display are cut from this later.
-    """
-    if not 0 <= max_discount < 1:
-        raise ValueError("max_discount must be in [0, 1)")
-    t = ((busy - expected_pressure) / (busy - quiet)).clip(0, 1)
-    return (t * max_discount).astype(float)
+def title_factor(price_factor: pd.Series | np.ndarray, amplitude: pd.Series | np.ndarray | float) -> np.ndarray:
+    """A title's own factor: it follows `amplitude` of the single ticket's change from 1."""
+    return 1 + np.asarray(amplitude, dtype=float) * (np.asarray(price_factor, dtype=float) - 1)
 
 
-def build_calendar(expected_pressure: pd.DataFrame, calendar_id: str, max_discount: float, **curve) -> pd.DataFrame:
-    """`expected_pressure` has columns day, expected_pressure (city level, 0-1)."""
-    out = expected_pressure[["day", "expected_pressure"]].copy()
-    out["discount"] = discount_curve(out["expected_pressure"], max_discount, **curve)
-    out["tier"] = tier(out["expected_pressure"])
-    out.insert(0, "calendar_id", pd.Series(calendar_id, index=out.index, dtype="string"))
-    return schemas.check(out[schemas.DAILY_FARES.column_names], schemas.DAILY_FARES)
+def round_price(price: pd.Series | np.ndarray, step: float = ROUND_TO_EUR) -> np.ndarray:
+    return np.round(np.round(np.asarray(price, dtype=float) / step) * step, 2)
 
 
-def product_prices(daily_fares: pd.DataFrame, products: pd.DataFrame) -> pd.DataFrame:
-    """Every product's price on every day.
-
-    Daily-priced products cost base price x (1 - discount). Flat passes
-    (T-usual, T-jove) keep their published price: their holders pay nothing
-    per trip, so a daily price can't reach them. T-usual is about 70% of
-    T-mobilitat validations (ATM, March 2024), so the discount only steers the
-    remaining pay-per-trip travellers, who are mostly visitors.
-    """
-    cols = ["product_id", "price_eur", "kind", "trips_included", "validity_days", "daily_priced"]
-    df = daily_fares.merge(products[cols], how="cross")
-    discount = df["discount"].where(df["daily_priced"].astype(bool), 0.0)
-    df["price_today_eur"] = (df["price_eur"] * (1 - discount)).round(2)
+def product_prices(daily_fares: pd.DataFrame, products: pd.DataFrame, amplitude: dict[str, float] | None = None) -> pd.DataFrame:
+    """Every title's price on every day. `amplitude` overrides the products table (used by scheme v1)."""
+    cols = ["product_id", "price_eur", "kind", "trips_included", "validity_days", "requires_id", "amplitude"]
+    p = products[cols].copy()
+    if amplitude is not None:
+        p["amplitude"] = p["product_id"].map(amplitude).fillna(0.0)
+    df = daily_fares.merge(p, how="cross")
+    df["price_today_eur"] = round_price(df["price_eur"].astype(float) * title_factor(df["price_factor"], df["amplitude"]))
     return df
 
 
-def never_above_published(prices: pd.DataFrame) -> pd.DataFrame:
-    """Rows where a product costs more than its published price (empty = rule holds)."""
-    return prices[prices["price_today_eur"] > prices["price_eur"] + 1e-9]
+def outside_bounds(prices: pd.DataFrame, lowest: float, highest: float) -> pd.DataFrame:
+    """Rows where a title costs less than `lowest` or more than `highest` times its published price (empty = fine)."""
+    ratio = prices["price_today_eur"] / prices["price_eur"].astype(float)
+    tol = ROUND_TO_EUR / prices["price_eur"].astype(float)
+    return prices[(ratio < lowest - tol) | (ratio > highest + tol)]
+
+
+def personal_titles_changed(prices: pd.DataFrame) -> pd.DataFrame:
+    """Rows where a title tied to a person (T-usual, T-jove) differs from its published price (empty = fine)."""
+    personal = prices[prices["requires_id"].astype(bool)]
+    return personal[(personal["price_today_eur"] - personal["price_eur"].astype(float)).abs() > 1e-9]
 
 
 def per_trip_cost(price_eur: float, trips: float) -> float:
     return price_eur / trips
 
 
-def check_resident_fairness(
-    prices: pd.DataFrame,
-    reference_price_eur: float,
-    trips_per_30_days: float,
-    resident_products: list[str],
-) -> pd.DataFrame:
-    """Days on which a resident product costs more per trip than the reference.
+def check_resident_fairness(prices: pd.DataFrame, reference_price_eur: float, trips_per_30_days: float,
+                            resident_products: list[str]) -> pd.DataFrame:
+    """Days on which a resident title costs more per trip than the reference (T-usual). Empty = fair.
 
     T-usual is a 30-day unlimited pass, so it is compared per trip: its price
-    divided by an assumed number of trips a resident makes in 30 days
-    (`trips_per_30_days`). Returns the offending rows; empty = fair.
+    divided by the trips a resident makes in 30 days.
     """
     cap = per_trip_cost(reference_price_eur, trips_per_30_days)
     df = prices[prices["product_id"].isin(resident_products)].copy()
-    # unlimited passes (trips_included null) are spread over the trips made while valid
     pass_trips = trips_per_30_days * pd.to_numeric(df["validity_days"], errors="coerce") / 30
     trips = pd.to_numeric(df["trips_included"], errors="coerce").fillna(pass_trips)
     df["per_trip_eur"] = df["price_today_eur"] / trips
     return df[df["per_trip_eur"] > cap + 1e-9]
+
+
+def break_even_trips(reference_price_eur: float, cheapest_per_trip_eur: float) -> float:
+    """Trips in 30 days from which the reference pass beats the cheapest pay-per-trip price of the year."""
+    return reference_price_eur / cheapest_per_trip_eur

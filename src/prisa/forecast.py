@@ -43,6 +43,8 @@ TARGETS = {
     "trips_in": ("barri_day", "trips_in"),
     "city_visitors": ("city_day", "visitors"),
     "city_trips_internal": ("city_day", "trips_internal"),
+    "city_visitors_outside": ("city_signals", "visitors_outside"),
+    "city_transit_riders": ("city_signals", "transit_riders"),
 }
 
 
@@ -112,7 +114,7 @@ def series(target: str) -> pd.DataFrame:
     """Long frame day, zone_id, y for one target."""
     table, col = TARGETS[target]
     df = store.read(table)
-    if table == "city_day":
+    if table.startswith("city_"):
         df = df.assign(zone_id=geo.BARCELONA)
     out = df[["day", "zone_id", col]].rename(columns={col: "y"}).dropna()
     out["day"] = pd.to_datetime(out["day"])

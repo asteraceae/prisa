@@ -1,0 +1,8 @@
+scheme,place,year,unit,price_change,shift_pct,measure,quality,source
+Free travel before the peak,Singapore,2013,hour,free,7.5,morning-peak commuters who moved,operator figure,https://www.railwaygazette.com/free-pre-peak-metro-travel-to-continue/40910.article
+Free off-peak rides (North East Line),Singapore,2026,hour,free,8.0,commuters who left the morning peak,operator figure,https://www.lta.gov.sg/content/ltagov/en/newsroom/2026/3/news-releases/8-percent-nel-commuters-shift-out-morning-peak-travel.html
+Discount at the edges of the peak (trial),Netherlands,2026,hour,-40%,5.5,peak-hour passengers,operator figure,https://www.dutchnews.nl/2026/08/ns-offers-cheaper-tickets-to-ease-busy-morning-trains/
+Early Bird (free before 7:00),Melbourne,2008,hour,free,1.35,peak demand,modelled estimate,https://www.worldtransitresearch.info/research/3284
+Off-peak commuter pass,Tokyo (JR East),2023,hour,-10%,2.5,"peak riders (upper bound: under half of a 5% target)",press,
+Peak-of-the-peak surcharge,Washington DC,2010,hour,+20 cents,0,riders moving to other periods,operator review,https://ggwash.org/post/5024/wmata-budget-deep-dive-part-4-a-better-fare-increase
+Off-peak Fridays trial,London,2024,day,peak fares removed on Fridays,0,peak pay-as-you-go journeys,official evaluation,https://content.tfl.gov.uk/offpeakfridaystrialreport2.pdf

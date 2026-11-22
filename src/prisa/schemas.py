@@ -537,6 +537,20 @@ CITY_DAY = Table(
     ),
 )
 
+CITY_SIGNALS = Table(
+    "city_signals",
+    "derived",
+    ("day",),
+    (
+        C("day", DATE),
+        C("visitors_outside", FLOAT, "unique visitors from outside Catalonia in Barcelona (T2: international + national)"),
+        C("transit_riders", FLOAT, "estimated TMB metro + bus riders: published monthly riders spread by Telefónica daily trips"),
+        C("transit_places", FLOAT, "places offered that kind of day (GTFS timetable, 4 people/m2)"),
+        C("transit_load", FLOAT, "transit_riders / transit_places: mean share of places used over the day"),
+    ),
+    "The two signals the fare follows. See prisa.signals.",
+)
+
 PRESSURE_COMPONENTS = Table(
     "pressure_components",
     "derived",
@@ -646,7 +660,7 @@ FARE_PRODUCTS = Table(
         C("price_eur", FLOAT, "zone 1 price"),
         C("valid_from", DATE),
         C("requires_id", BOOL, "personal title tied to DNI/NIE"),
-        C("daily_priced", BOOL, "each trip is charged at the discount of its boarding day; flat passes (T-usual, T-jove) are not"),
+        C("amplitude", FLOAT, "share of the day's price change this title follows: 1 = all of it (single ticket), 0 = fixed (passes)"),
         C("is_reference", BOOL, "the fare residents must never pay more than"),
         C("source", STR),
     ),
@@ -659,9 +673,10 @@ FARE_CALENDARS = Table(
     (
         C("calendar_id", STR),
         C("year", INT),
-        C("forecast_run_id", STR),
-        C("policy", STR, "one_price_for_all / registered_residents_capped"),
-        C("max_discount", FLOAT),
+        C("scheme_id", STR, "the pricing rule: see prisa.pricing.SCHEMES"),
+        C("source", STR, "forecast (a published calendar) or observed (the calendar we would have run)"),
+        C("min_factor", FLOAT, "lowest single-ticket price factor in the calendar"),
+        C("max_factor", FLOAT, "highest single-ticket price factor in the calendar"),
         C("created_at", DATE),
     ),
 )
@@ -673,11 +688,12 @@ DAILY_FARES = Table(
     (
         C("calendar_id", STR),
         C("day", DATE),
-        C("expected_pressure", FLOAT, "city-level forecast the discount is set from"),
-        C("discount", FLOAT, "0-1, continuous; discretise into tiers for display only"),
+        C("expected_pressure", FLOAT, "0-1 city pressure the price is set from"),
+        C("level", INT, "0 (very quiet) to 4 (very busy)"),
+        C("price_factor", FLOAT, "single-ticket price / published price: below 1 on quiet days, above 1 on the busiest"),
         C("tier", STR, "display level: Muy baja / Baja / Media / Alta / Muy alta", nullable=True),
     ),
-    "One discount per day for everyone. Product prices = base price x (1 - discount).",
+    "One price level per day for the whole city. Title price = published x (1 + amplitude x (price_factor - 1)).",
 )
 
 SCENARIOS = Table(
@@ -687,11 +703,10 @@ SCENARIOS = Table(
     (
         C("scenario_id", STR),
         C("name", STR),
-        C("elasticity", FLOAT, "trip shift per 1% price difference between days"),
-        C("flexible_share_international", FLOAT),
-        C("flexible_share_national", FLOAT),
-        C("flexible_share_regional", FLOAT),
-        C("flexible_share_resident", FLOAT),
+        C("elasticity", FLOAT, "rides made vs the price of the day (own-price elasticity)"),
+        C("shift", FLOAT, "share of flexible rides that change day per 100% price gap"),
+        C("flexible", FLOAT, "share of pay-per-trip rides that could be made another day"),
+        C("information", FLOAT, "pull of the published level itself, as a price gap per level"),
     ),
 )
 
@@ -719,7 +734,7 @@ TABLES: dict[str, Table] = {
         CALENDAR_DAYS, EVENTS, WEATHER_DAILY,
         TRIP_FLOWS, PRESENCE_DAILY, PRESENCE_MONTHLY, OVERNIGHT_STAYS, VISITOR_ORIGIN, VISITOR_PROFILE,
         RIDERSHIP, OCCUPANCY_OBSERVATIONS, EXTERNAL_FLOWS, ZONE_CROSSWALK,
-        BARRI_DAY, CITY_DAY, PRESSURE_COMPONENTS, PRESSURE_INDEX, SATURATION, TRANSIT_LOAD, MODEL_RUNS, FORECASTS,
+        BARRI_DAY, CITY_DAY, CITY_SIGNALS, PRESSURE_COMPONENTS, PRESSURE_INDEX, SATURATION, TRANSIT_LOAD, MODEL_RUNS, FORECASTS,
         FARE_PRODUCTS, FARE_CALENDARS, DAILY_FARES, SCENARIOS, SIMULATION_RESULTS,
     )
 }  # fmt: skip

@@ -45,8 +45,13 @@ TIERS = ("Muy baja", "Baja", "Media", "Alta", "Muy alta")
 TIER_EDGES = (0.2, 0.4, 0.6, 0.8)
 
 
+def level_index(value: pd.Series | np.ndarray) -> np.ndarray:
+    """0-4 level from a 0-1 value on the fixed TIER_EDGES."""
+    return np.searchsorted(TIER_EDGES, np.asarray(value, dtype=float), side="right")
+
+
 def tier(value: pd.Series) -> pd.Series:
-    idx = np.searchsorted(TIER_EDGES, value.to_numpy(), side="right")
+    idx = level_index(value)
     return pd.Series(np.array(TIERS)[idx], index=value.index, dtype="string")
 
 
