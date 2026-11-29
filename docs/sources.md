@@ -71,7 +71,7 @@ No open dataset gives hourly load per station in Barcelona!!!. We might need to 
 Key figure: T-usual is 70.7% of T-mobilitat validations (ATM press release,
 Mar 2024). Pass woulfn't pay for our ticket so the price only affects pay-per-trip travellers.
 
-## Hourly and post-Aug-2025 mobility (to buttress the model cause how the fuck do you have a dataset that ends in 2025 bro!?)
+## Hourly and post-Aug-2025 mobility (the Telefónica data ends in August 2025)
 
 | Dataset | Publisher | Grain | Period | Licence |
 |---|---|---|---|---|

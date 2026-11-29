@@ -661,7 +661,7 @@ FARE_PRODUCTS = Table(
         C("valid_from", DATE),
         C("requires_id", BOOL, "personal title tied to DNI/NIE"),
         C("amplitude", FLOAT, "share of the day's price change this title follows: 1 = all of it (single ticket), 0 = fixed (passes)"),
-        C("is_reference", BOOL, "the fare residents must never pay more than"),
+        C("is_reference", BOOL, "the published fare that the calendar factors scale (passes never change; singles, T-casual and T-dia can go above it)"),
         C("source", STR),
     ),
 )

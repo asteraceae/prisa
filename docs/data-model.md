@@ -1070,7 +1070,7 @@ Barri-level load index (prisa.saturation.transit_load): ranks days, not a measur
 | `valid_from` (key) | datetime64[ns] |  |
 | `requires_id` | boolean | personal title tied to DNI/NIE |
 | `amplitude` | float64 | share of the day's price change this title follows: 1 = all of it (single ticket), 0 = fixed (passes) |
-| `is_reference` | boolean | the fare residents must never pay more than |
+| `is_reference` | boolean | the published fare that the calendar factors scale (passes never change; singles, T-casual and T-dia can go above it) |
 | `source` | string |  |
 
 ### `fare_calendars` (derived)

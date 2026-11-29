@@ -214,7 +214,7 @@ Ordered by size of differential. "Shift" means share of targeted trips that chan
 
 4. **Day passes blunt the signal.** A visitor holding a 72-hour Hola Barcelona card faces zero marginal price per day. The calendar only bites on singles, T-casual trips and the purchase decision for a one-day pass. T-casual is also the ticket infrequent residents use, so a surcharge on it hits locals. NS and Rover make the same point about pass holders.
 
-5. **Prefer discounts on quiet days to surcharges on busy days.** Surcharges died politically in the Netherlands (2023) and were cut by two thirds in Liguria within a year (104 to 35 red days). Discount-only versions survive (NS 2026, Singapore, Sydney). The cost is revenue: London spent £24M and ScotRail £25–40M a year for little shift.
+5. **Prefer discounts on quiet days to surcharges on busy days.** Surcharges died politically in the Netherlands (2023) and were cut by two thirds in Liguria within a year (104 to 35 red days). Discount-only versions survive (NS 2026, Singapore, Sydney). The cost is revenue: London spent £24M and ScotRail £25–40M a year for little shift. *(Scheme v2 departs from this on purpose: discounts alone gave no reason to leave a busy day, so the busiest 15% of days are +50% on pay-per-trip tickets, with passes untouched. See [scheme.md](scheme.md).)*
 
 6. **Induced and perverse effects are real.** Cheap days create new trips rather than moved ones (London, 42% induced; ScotRail's growth was mostly existing users travelling more and some moving into the peak).
 
